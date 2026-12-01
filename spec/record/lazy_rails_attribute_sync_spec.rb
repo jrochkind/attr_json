@@ -90,6 +90,12 @@ RSpec.describe "lazy sync to rails attributes" do
     count
   end
 
+  # A class under a name no other example has: an association finds its class
+  # by name, which Rails 6 caches for longer than stub_const keeps the constant.
+  def stub_unique_const(name, klass)
+    stub_const("#{name}#{SecureRandom.hex(4)}", klass)
+  end
+
   # Each scenario returns what a caller could observe. It is run on a record
   # loaded by the eager class and on one loaded by the lazy class.
   scenarios = {
@@ -555,10 +561,10 @@ RSpec.describe "lazy sync to rails attributes" do
     # Loading a collection association that has records in memory already
     # copies the attributes of each loaded row over the record in memory.
     def classes_for(product_base, prefix)
-      category_class = stub_const("#{prefix}Category", Class.new(ActiveRecord::Base) do
+      category_class = stub_unique_const("#{prefix}Category", Class.new(ActiveRecord::Base) do
         self.table_name = "product_categories"
       end)
-      product_class = stub_const("#{prefix}CategoryProduct", Class.new(product_base))
+      product_class = stub_unique_const("#{prefix}CategoryProduct", Class.new(product_base))
 
       category_class.has_many :products, class_name: product_class.name, foreign_key: :product_category_id, inverse_of: :category
       category_class.accepts_nested_attributes_for :products
@@ -665,7 +671,7 @@ RSpec.describe "lazy sync to rails attributes" do
   # with nothing public to override, so such a class syncs on load.
   describe "a class with an association keyed on a json attribute" do
     let(:category_class) do
-      stub_const("KeyedCategory", Class.new(ActiveRecord::Base) do
+      stub_unique_const("KeyedCategory", Class.new(ActiveRecord::Base) do
         include AttrJson::Record
 
         self.table_name = "product_categories"
@@ -675,18 +681,21 @@ RSpec.describe "lazy sync to rails attributes" do
 
     # belongs_to, with a json attribute for its foreign key
     let(:product_class) do
-      category_class
-      stub_const("KeyedProduct", Class.new(lazy_class) do
+      category_name = category_class.name
+      stub_unique_const("KeyedProduct", Class.new(lazy_class) do
         attr_json :category_ref, :integer
-        belongs_to :category, class_name: "KeyedCategory", foreign_key: :category_ref, optional: true
+        belongs_to :category, class_name: category_name, foreign_key: :category_ref, optional: true
       end)
     end
 
+    # what the has_many and has_one below are of
+    let(:target_class) { stub_unique_const("KeyedTarget", Class.new(lazy_class)) }
+
     # has_many, with a json attribute for its primary key
     let(:coded_category_class) do
-      lazy_class
-      stub_const("CodedCategory", Class.new(category_class) do
-        has_many :products, class_name: "LazySyncProduct", primary_key: :code, foreign_key: :string_type
+      target_name = target_class.name
+      stub_unique_const("CodedCategory", Class.new(category_class) do
+        has_many :products, class_name: target_name, primary_key: :code, foreign_key: :string_type
       end)
     end
 
@@ -716,22 +725,22 @@ RSpec.describe "lazy sync to rails attributes" do
     end
 
     it "syncs on load with a json attribute for the type of a polymorphic belongs_to" do
-      polymorphic_class = stub_const("PolymorphicProduct", Class.new(lazy_class) do
+      polymorphic_class = stub_unique_const("PolymorphicProduct", Class.new(lazy_class) do
         attr_json :owner_kind, :string
         belongs_to :owner, polymorphic: true, foreign_key: :product_category_id, foreign_type: :owner_kind, optional: true
       end)
       category = category_class.create!
       id = create_row
-      polymorphic_class.find(id).update!(owner: nil, product_category_id: category.id, owner_kind: "KeyedCategory")
+      polymorphic_class.find(id).update!(owner: nil, product_category_id: category.id, owner_kind: category_class.name)
 
       expect(polymorphic_class.attr_json_lazy_sync?).to be false
       expect(polymorphic_class.find(id).owner).to eq category
     end
 
     it "syncs on load with a json attribute for the primary key of a has_one" do
-      lazy_class
-      has_one_class = stub_const("HasOneCategory", Class.new(category_class) do
-        has_one :product, class_name: "LazySyncProduct", primary_key: :code, foreign_key: :string_type
+      target_name = target_class.name
+      has_one_class = stub_unique_const("HasOneCategory", Class.new(category_class) do
+        has_one :product, class_name: target_name, primary_key: :code, foreign_key: :string_type
       end)
       id = create_row
       category = has_one_class.create!(code: "column")
@@ -749,10 +758,10 @@ RSpec.describe "lazy sync to rails attributes" do
     end
 
     it "is not a class with associations keyed on columns" do
-      category_class
-      column_keyed_class = stub_const("ColumnKeyedProduct", Class.new(lazy_class) do
-        belongs_to :category, class_name: "KeyedCategory", foreign_key: :product_category_id, optional: true
-        has_many :siblings, class_name: "ColumnKeyedProduct", primary_key: :product_category_id, foreign_key: :product_category_id
+      category_name = category_class.name
+      column_keyed_class = stub_unique_const("ColumnKeyedProduct", Class.new(lazy_class) do
+        belongs_to :category, class_name: category_name, foreign_key: :product_category_id, optional: true
+        has_many :siblings, class_name: category_name, primary_key: :product_category_id, foreign_key: :product_category_id
       end)
 
       expect(column_keyed_class.attr_json_lazy_sync?).to be true
@@ -760,12 +769,12 @@ RSpec.describe "lazy sync to rails attributes" do
 
     it "is noticed when declared after the class was used" do
       category = category_class.create!
-      late_class = stub_const("LateKeyedProduct", Class.new(lazy_class) do
+      late_class = stub_unique_const("LateKeyedProduct", Class.new(lazy_class) do
         attr_json :category_ref, :integer
       end)
       id = create_row
       late_class.find(id).update!(category_ref: category.id)
-      late_class.belongs_to :category, class_name: "KeyedCategory", foreign_key: :category_ref, optional: true
+      late_class.belongs_to :category, class_name: category_class.name, foreign_key: :category_ref, optional: true
 
       expect(late_class.find(id).category).to eq category
     end
