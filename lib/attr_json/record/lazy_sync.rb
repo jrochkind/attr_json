@@ -31,9 +31,15 @@ module AttrJson
     #   reads the containers
     #
     # Code that reads a rails attribute some other way, such as `_read_attribute`,
-    # sees a default until the attribute is synced. The reader `alias_attribute`
-    # generates is one such way, so a class with an alias for a json attribute
-    # syncs on load. Any class can choose to:
+    # sees a default until the attribute is synced. Rails itself does that in
+    # two places where a json attribute can be:
+    #
+    # * the reader that `alias_attribute` generates
+    # * the keys of an association
+    #
+    # A class with an alias for a json attribute, or with an association that
+    # has a json attribute of the class for a key, syncs on load. Any class can
+    # choose to sync on load:
     #
     #     def self.attr_json_lazy_sync?
     #       false
@@ -222,14 +228,37 @@ module AttrJson
         # Whether records of this class loaded from the db sync lazily. Override
         # to return false for a class that should sync on load.
         #
-        # A reader made by alias_attribute reads the rails attribute directly,
-        # with nothing for us to override, so such a class syncs on load.
+        # Not when Rails reads a json attribute of this class directly, with
+        # nothing for us to override: in the reader alias_attribute generates,
+        # and as a key of an association.
         def attr_json_lazy_sync?
-          attribute_aliases.empty? ||
-            attribute_aliases.each_value.none? { |name| attr_json_registry.has_attribute?(name) }
+          attribute_aliases.each_value { |name| return false if attr_json_registry.has_attribute?(name) }
+          reflect_on_all_associations.each { |reflection| return false if attr_json_association_key?(reflection) }
+          true
         end
 
         private
+
+        # Whether a key that this class holds for the association is a json
+        # attribute: the foreign key (and type) of a belongs_to, or what another
+        # association has for its `primary_key`.
+        def attr_json_association_key?(reflection)
+          if reflection.macro == :belongs_to
+            attr_json_key?(reflection.foreign_key) ||
+              (reflection.options[:polymorphic] && attr_json_key?(reflection.foreign_type))
+          else
+            attr_json_key?(reflection.options[:primary_key])
+          end
+        end
+
+        # +key+ is a name, several for a composite key, or nil
+        def attr_json_key?(key)
+          if key.is_a?(Array)
+            key.any? { |name| attr_json_registry.has_attribute?(name) }
+          else
+            !key.nil? && attr_json_registry.has_attribute?(key)
+          end
+        end
 
         # Called by attr_json for each attribute. Its getter and setter sync it
         # themselves; these are the other methods rails has for it, and for

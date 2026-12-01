@@ -463,6 +463,8 @@ class MyModel < ActiveRecord::Base
 end
 ```
 
+A class does so by itself in the two cases where ActiveRecord reads an attr_json attribute that way: when the class has an `alias_attribute` for one, or an association with one for a key (`belongs_to :author, foreign_key: :an_attr_json_attribute`, `has_many :books, primary_key: :an_attr_json_attribute`).
+
 Note that ActiveRecord DirtyTracking will give you ruby objects, for instance for nested models, you might get:
 
 ```ruby
