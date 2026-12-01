@@ -592,6 +592,27 @@ RSpec.describe "lazy sync to rails attributes" do
       expect(unsynced_attributes(record)).to eq([])
     end
 
+    it "is for all attributes on reading a container, which a caller can change values through" do
+      record.other_attributes
+      expect(unsynced_attributes(record)).to eq([])
+    end
+
+    it "is on load for a class that says it does not sync lazily" do
+      expect(unsynced_attributes(eager_class.find(record.id))).to eq([])
+    end
+
+    it "is for that attribute only through a getter the class overrides" do
+      overriding_class = stub_const("OverridingProduct", Class.new(lazy_class) do
+        def str
+          super.upcase
+        end
+      end)
+      overriding = overriding_class.find(record.id)
+
+      expect(overriding.str).to eq "STORED"
+      expect(unsynced_attributes(overriding)).to eq(%w[int bool str_array embedded other_str])
+    end
+
     it "is for all attributes before a save" do
       record.string_type = "new"
       record.save!

@@ -440,6 +440,29 @@ They get out of sync if you are doing unusual things like using the ActiveRecord
 
 If you ever need to sync the ActiveRecord attribute values from the AttrJson "canonical" copies, you can call `active_record_model.attr_json_sync_to_rails_attributes`. If you wanted to be 100% sure of dirty tracking, I suppose you could always call this method first. Sorry, this is the best we could do!
 
+### When the two copies are synced
+
+Syncing reads the whole container and builds every nested model, so a record loaded from the database does not do it up front. One attribute is synced when you first read or write it, through its own methods (`record.name`, `record.name = "x"`) or the ActiveRecord attribute API (`record[:name]`, `record.name_was`, ...). All that are left are synced before something that needs every attribute: `attributes`, `dup`, `save`, and reading the container itself.
+
+That last one is worth knowing if you load many records, or records with many attributes, and read only a few of them:
+
+```ruby
+record.name                       # syncs `name`
+record.json_attributes["name"]    # syncs every attribute, since you could change any of them through the hash
+```
+
+Nothing you can observe should depend on when the sync happened. If you find something that does, or you read ActiveRecord attributes in a way we do not cover (such as `_read_attribute`), a class can go back to syncing everything on load:
+
+```ruby
+class MyModel < ActiveRecord::Base
+  include AttrJson::Record
+
+  def self.attr_json_lazy_sync?
+    false
+  end
+end
+```
+
 Note that ActiveRecord DirtyTracking will give you ruby objects, for instance for nested models, you might get:
 
 ```ruby
