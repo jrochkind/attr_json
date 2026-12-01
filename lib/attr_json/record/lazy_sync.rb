@@ -25,6 +25,7 @@ module AttrJson
     #                           attribute_changed?, name_before_type_cast, ...
     #   syncs all that are      attributes, dup, clone, becomes, freeze, destroy,
     #   left                    delete, touch, encode_with, pretty_print, a save,
+    #                           changed_attribute_names_to_save,
     #                           and the container's json_attributes,
     #                           json_attributes= and json_attributes_change
     #   syncs none, only        changed?, changes, has_changes_to_save?, ...
@@ -32,14 +33,17 @@ module AttrJson
     #
     # Code that reads a rails attribute some other way, such as `_read_attribute`,
     # sees a default until the attribute is synced. Rails itself does that in
-    # two places where a json attribute can be:
+    # three places where a json attribute can be:
     #
     # * the reader that `alias_attribute` generates
     # * the keys of an association
+    # * the records of a collection association, when it is loaded with some
+    #   of them in memory already (from Rails 7.1)
     #
     # A class with an alias for a json attribute, or with an association that
-    # has a json attribute of the class for a key, syncs on load. Any class can
-    # choose to sync on load:
+    # has a json attribute of the class for a key, syncs on load. For the third
+    # place see changed_attribute_names_to_save below. Any class can choose to
+    # sync on load:
     #
     #     def self.attr_json_lazy_sync?
     #       false
@@ -90,6 +94,18 @@ module AttrJson
       # unwritable (freeze, destroy, delete), or like a save replace them (touch).
       all_attributes_methods = %i[attributes attributes_before_type_cast dup freeze destroy delete]
       all_attributes_methods << :attributes_for_database if before_type_cast.method_defined?(:attributes_for_database)
+      # Not one of those, but what Rails calls on a record that a collection
+      # association has in memory, right before it copies the attributes of the
+      # same row, newly loaded, over that record. From Rails 7.1 it writes them
+      # with `_write_attribute`, which is not ours to override: an unsynced
+      # record would take each value for a change. Synced, it gets the values
+      # it has. (CollectionAssociation#merge_target_lists. Spec: "a record that
+      # Rails merges into a collection association".)
+      all_attributes_methods << :changed_attribute_names_to_save
+      # Rails main also reads the newly loaded row with `_read_attribute`, and
+      # this is the only method it calls on that record first. (`release`, as
+      # 8.2.0.alpha comes before 8.2.)
+      all_attributes_methods << :attribute_names if ActiveRecord.version.release >= Gem::Version.new("8.2")
       # Later Rails #inspect uses #attribute_for_inspect, and with #inspect
       # overridden would pretty_print differently.
       all_attributes_methods << :inspect if ActiveRecord.version < Gem::Version.new("6.1")
@@ -136,7 +152,7 @@ module AttrJson
       # has read, such as defaults for keys the db did not have.
       %i[
         changed? changed changes changed_attributes attributes_in_database
-        has_changes_to_save? changes_to_save changed_attribute_names_to_save
+        has_changes_to_save? changes_to_save
       ].each do |method_name|
         define_method(method_name) do
           attr_json_read_containers if @attr_json_lazily_synced

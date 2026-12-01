@@ -549,6 +549,118 @@ RSpec.describe "lazy sync to rails attributes" do
     end
   end
 
+  # Rails itself does not always go through its public methods: these are the
+  # places where it reads or writes the rails attributes of a record directly.
+  describe "a record that Rails merges into a collection association" do
+    # Loading a collection association that has records in memory already
+    # copies the attributes of each loaded row over the record in memory.
+    def classes_for(product_base, prefix)
+      category_class = stub_const("#{prefix}Category", Class.new(ActiveRecord::Base) do
+        self.table_name = "product_categories"
+      end)
+      product_class = stub_const("#{prefix}CategoryProduct", Class.new(product_base))
+
+      category_class.has_many :products, class_name: product_class.name, foreign_key: :product_category_id, inverse_of: :category
+      category_class.accepts_nested_attributes_for :products
+      product_class.belongs_to :category, class_name: category_class.name, foreign_key: :product_category_id, inverse_of: :products, optional: true
+
+      [category_class, product_class]
+    end
+
+    def create_row_in_category(category_class)
+      category = category_class.create!
+      id = create_row
+      lazy_class.where(id: id).update_all(product_category_id: category.id)
+      [category.id, id]
+    end
+
+    observe = ->(product) {
+      [
+        product.changed?, product.changes, product.str, product[:str], product.read_attribute(:int),
+        product.attributes.slice("str", "int", "bool", "other_str"), product.embedded
+      ]
+    }
+
+    merges = {
+      "a record assigned nested attributes, then the association loaded" => ->(category_class, product_class, category_id, id) {
+        category = category_class.find(category_id)
+        category.products_attributes = [{ id: id, string_type: "new" }]
+        product = category.products.to_a.first
+
+        before_save = observe.call(product)
+        category.save!
+        [before_save, observe.call(product)]
+      },
+      "a record assigned a json attribute through nested attributes, then the association loaded" => ->(category_class, product_class, category_id, id) {
+        category = category_class.find(category_id)
+        category.products_attributes = [{ id: id, int: 8 }]
+        product = category.products.to_a.first
+
+        before_save = observe.call(product)
+        category.save!
+        [before_save, observe.call(product)]
+      },
+      "a record that loads the association it is the inverse of" => ->(category_class, product_class, category_id, id) {
+        product = product_class.find(id)
+        product.category.products.to_a
+
+        before_save = observe.call(product)
+        product.save!
+        [before_save, observe.call(product)]
+      },
+      "a record read, that then loads the association it is the inverse of" => ->(category_class, product_class, category_id, id) {
+        product = product_class.find(id)
+        product.str
+        product.category.products.to_a
+
+        before_save = observe.call(product)
+        product.save!
+        [before_save, observe.call(product)]
+      },
+      "a record that loads the association it is the inverse of, then is locked" => ->(category_class, product_class, category_id, id) {
+        product = product_class.find(id)
+        product.category.products.to_a
+
+        product.with_lock { product.update!(str: "locked") }
+        observe.call(product)
+      }
+    }
+
+    # what makes a record the inverse of a has_many, from Rails 6.1
+    around do |example|
+      if ActiveRecord::Base.respond_to?(:has_many_inversing)
+        begin
+          was, ActiveRecord::Base.has_many_inversing = ActiveRecord::Base.has_many_inversing, true
+          example.run
+        ensure
+          ActiveRecord::Base.has_many_inversing = was
+        end
+      else
+        example.run
+      end
+    end
+
+    merges.each do |description, merge|
+      it "does not change: #{description}" do
+        eager_category_class, eager_product_class = classes_for(eager_class, "Eager")
+        lazy_category_class, lazy_product_class = classes_for(lazy_class, "Lazy")
+        expect(eager_product_class.attr_json_lazy_sync?).to be false
+        expect(lazy_product_class.attr_json_lazy_sync?).to be true
+
+        eager = lazy = nil
+        eager_category_id, eager_id = create_row_in_category(eager_category_class)
+        lazy_category_id, lazy_id = create_row_in_category(lazy_category_class)
+
+        eager_updates = count_updates { eager = merge.call(eager_category_class, eager_product_class, eager_category_id, eager_id) }
+        lazy_updates = count_updates { lazy = merge.call(lazy_category_class, lazy_product_class, lazy_category_id, lazy_id) }
+
+        expect(lazy).to eq(eager)
+        expect(stored(lazy_id)).to eq(stored(eager_id))
+        expect(lazy_updates).to eq(eager_updates)
+      end
+    end
+  end
+
   # Rails reads the keys of an association from the rails attributes directly,
   # with nothing public to override, so such a class syncs on load.
   describe "a class with an association keyed on a json attribute" do
