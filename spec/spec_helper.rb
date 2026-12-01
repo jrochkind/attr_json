@@ -72,6 +72,21 @@ Capybara.register_driver :headless_chrome do |app|
   driver
 end
 
+# After each example Capybara clears the browser's cookies and storage for the
+# origin "*", which Chrome 158 refuses as "not a valid URL":
+#     https://github.com/teamcapybara/capybara/issues/2865
+# Until a Capybara release has a fix, clear the cookies instead: they are all
+# the browser state these specs leave.
+Capybara::Selenium::Driver::ChromeDriver.prepend(Module.new do
+  private
+
+  def execute_cdp(cmd, params = {})
+    return super unless cmd == 'Storage.clearDataForOrigin' && params[:origin] == '*'
+
+    super('Network.clearBrowserCookies')
+  end
+end)
+
 # eg `SHOW_BROWSER=true ./bin/rspec` will show you an actual chrome browser
 # being operated by capybara.
 $capybara_js_driver = ENV['SHOW_BROWSER'] ? :chrome : :headless_chrome
